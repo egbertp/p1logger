@@ -93,3 +93,28 @@ func TestExampleConfigParses(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLogLevel(t *testing.T) {
+	cases := []struct {
+		body string
+		want logLevel
+	}{
+		{"", levelInfo},
+		{"P1_LOG_LEVEL=error\n", levelError},
+		{"P1_LOG_LEVEL=WARN\n", levelWarn},
+		{"P1_VERBOSE=true\n", levelDebug},
+		{"P1_VERBOSE=true\nP1_LOG_LEVEL=error\n", levelError}, // explicit level wins
+	}
+	for _, c := range cases {
+		cfg, err := parseFlags([]string{"-config", writeConf(t, c.body, 0o600)})
+		if err != nil {
+			t.Fatalf("%q: %v", c.body, err)
+		}
+		if cfg.logLevel != c.want {
+			t.Errorf("%q: level %v, want %v", c.body, cfg.logLevel, c.want)
+		}
+	}
+	if _, err := parseFlags([]string{"-log-level", "loud"}); err == nil {
+		t.Error("expected error for unknown log level")
+	}
+}

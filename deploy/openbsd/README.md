@@ -66,6 +66,7 @@ su -s /bin/sh _p1logger -c '/usr/local/bin/p1logger -config /etc/p1logger/p1logg
 ```sh
 rcctl enable p1logger
 rcctl order victoriametrics p1logger   # use your VictoriaMetrics rc.d script name
+rcctl order vmetrics p1logger   # use your VictoriaMetrics rc.d script name
 rcctl start p1logger
 rcctl check p1logger
 ```

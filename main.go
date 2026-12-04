@@ -40,6 +40,8 @@ type config struct {
 	labels                          labelFlag
 	flushInterval, stallTimeout     time.Duration
 	batchSize, maxBuffered          int
+	logLevel                        logLevel
+	logTimestamps                   bool
 	verbose, sandbox                bool
 	showVersion, check              bool
 }
@@ -56,6 +58,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	setupLogging(cfg.logLevel, cfg.logTimestamps)
 	if cfg.showVersion {
 		fmt.Printf("p1logger %s (commit %s, built %s)\n", version, commit, date)
 		return
@@ -142,7 +145,9 @@ func parseFlags(args []string) (config, error) {
 	fs.DurationVar(&cfg.stallTimeout, "stall-timeout", duration("P1_STALL_TIMEOUT", 30*time.Second), "reconnect when no message arrives for this long [P1_STALL_TIMEOUT]")
 	fs.IntVar(&cfg.batchSize, "batch-size", integer("P1_BATCH_SIZE", 2000), "push early when this many samples are buffered [P1_BATCH_SIZE]")
 	fs.IntVar(&cfg.maxBuffered, "max-buffered", integer("P1_MAX_BUFFERED", 200000), "samples kept in memory while VictoriaMetrics is down (oldest dropped) [P1_MAX_BUFFERED]")
-	fs.BoolVar(&cfg.verbose, "verbose", boolean("P1_VERBOSE", false), "log every measurement [P1_VERBOSE]")
+	levelName := fs.String("log-level", src.get("P1_LOG_LEVEL", "info"), "debug, info, warn or error [P1_LOG_LEVEL]")
+	fs.BoolVar(&cfg.logTimestamps, "log-timestamps", boolean("P1_LOG_TIMESTAMPS", true), "prefix log lines with date and time; turn off under syslog or journald [P1_LOG_TIMESTAMPS]")
+	fs.BoolVar(&cfg.verbose, "verbose", boolean("P1_VERBOSE", false), "shorthand for -log-level=debug, unless a log level is set [P1_VERBOSE]")
 	fs.BoolVar(&cfg.sandbox, "sandbox", boolean("P1_SANDBOX", true), "restrict the process with pledge(2)/unveil(2) on OpenBSD [P1_SANDBOX]")
 	fs.BoolVar(&cfg.check, "check", false, "validate the configuration, print it and exit")
 	fs.BoolVar(&cfg.showVersion, "version", false, "print version and exit")
@@ -152,6 +157,15 @@ func parseFlags(args []string) (config, error) {
 	_ = fs.Parse(args)
 
 	cfg.token = strings.TrimSpace(src.get("P1_TOKEN", ""))
+
+	level, lerr := parseLevel(*levelName)
+	if lerr != nil {
+		return cfg, lerr
+	}
+	if cfg.verbose && level == levelInfo {
+		level = levelDebug
+	}
+	cfg.logLevel = level
 
 	if v := src.get("P1_LABELS", ""); v != "" && len(cfg.labels) == 0 {
 		for _, kv := range strings.Split(v, ",") {
@@ -192,7 +206,7 @@ func run(cfg config) error {
 		Serial: cfg.serial,
 		OnPeer: func(cn string) {
 			if !peerLogged.Swap(true) {
-				log.Printf("device certificate verified: %s", cn)
+				infof("device certificate verified: %s", cn)
 			}
 		},
 	})
@@ -205,7 +219,7 @@ func run(cfg config) error {
 		return nil
 	}
 	if cfg.serial == "" {
-		log.Printf("warning: -serial not set, accepting any HomeWizard device certificate; set it to pin this meter")
+		warnf("-serial not set, accepting any HomeWizard device certificate; set it to pin this meter")
 	}
 
 	// Everything from disk is loaded now. An https VictoriaMetrics URL needs
@@ -219,7 +233,7 @@ func run(cfg config) error {
 		if serr := sandbox.Restrict(); serr != nil {
 			return serr
 		}
-		log.Printf("sandboxed: unveil(2) hides the filesystem, pledge(2) %q", sandbox.Promises)
+		infof("sandboxed: unveil(2) hides the filesystem, pledge(2) %q", sandbox.Promises)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -229,7 +243,8 @@ func run(cfg config) error {
 	writer.FlushInterval = cfg.flushInterval
 	writer.BatchSize = cfg.batchSize
 	writer.MaxBuffered = cfg.maxBuffered
-	writer.Logf = log.Printf
+	writer.Errorf = errorf
+	writer.Infof = infof
 
 	conv := &convert.Converter{
 		Prefix:       cfg.prefix,
@@ -251,16 +266,17 @@ func run(cfg config) error {
 		Token:        token,
 		TLS:          tlsCfg,
 		StallTimeout: cfg.stallTimeout,
-		Logf:         log.Printf,
+		Infof:        infof,
+		Warnf:        warnf,
 	}
 
-	log.Printf("p1logger %s: %s -> %s", version, cfg.host, cfg.vmURL)
+	infof("starting %s: %s -> %s (log level %s)", version, cfg.host, cfg.vmURL, cfg.logLevel)
 	err = streamForever(ctx, client, func(m homewizard.Measurement) {
 		now := time.Now()
 		st.messages.Add(1)
 		st.lastMessage.Store(now.Unix())
-		if cfg.verbose {
-			log.Printf("power=%vW import=%vkWh export=%vkWh", m.Numbers["power_w"], m.Numbers["energy_import_kwh"], m.Numbers["energy_export_kwh"])
+		if enabled(levelDebug) {
+			debugf("power=%vW import=%vkWh export=%vkWh", m.Numbers["power_w"], m.Numbers["energy_import_kwh"], m.Numbers["energy_export_kwh"])
 		}
 		writer.Add(conv.Convert(m, now))
 	}, st)
@@ -303,7 +319,8 @@ func printConfig(cfg config) {
 		{"batch size", strconv.Itoa(cfg.batchSize)},
 		{"max buffered", strconv.Itoa(cfg.maxBuffered)},
 		{"stall timeout", cfg.stallTimeout.String()},
-		{"verbose", strconv.FormatBool(cfg.verbose)},
+		{"log level", cfg.logLevel.String()},
+		{"log timestamps", strconv.FormatBool(cfg.logTimestamps)},
 		{"sandbox", sb},
 	}
 	for _, r := range rows {
@@ -315,7 +332,11 @@ func printConfig(cfg config) {
 // streamForever reconnects with exponential backoff and jitter.
 func streamForever(ctx context.Context, client *homewizard.Client, handle func(homewizard.Measurement), st *selfStats) error {
 	const maxBackoff = time.Minute
+	const errorRepeat = 5 * time.Minute
 	backoff := time.Second
+
+	var failingSince, lastReported time.Time
+	attempts := 0
 
 	for {
 		started := time.Now()
@@ -323,16 +344,28 @@ func streamForever(ctx context.Context, client *homewizard.Client, handle func(h
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		healthy := time.Since(started) > 2*time.Minute // this connection had worked
 		if errors.Is(err, homewizard.ErrUnauthorized) {
 			// a wrong token will not fix itself; back off hard
 			backoff = maxBackoff
-		} else if time.Since(started) > 2*time.Minute {
+		} else if healthy {
 			backoff = time.Second
 		}
 
 		st.reconnects.Add(1)
 		wait := backoff/2 + rand.N(backoff/2+1) //nolint:gosec // jitter, not crypto
-		log.Printf("connection lost: %v; reconnecting in %s", err, wait.Round(time.Millisecond))
+		now := time.Now()
+		attempts++
+		switch {
+		case healthy || failingSince.IsZero():
+			failingSince, lastReported, attempts = now, now, 1
+			errorf("connection to P1 Meter lost: %v; reconnecting in %s", err, wait.Round(time.Millisecond))
+		case now.Sub(lastReported) >= errorRepeat:
+			lastReported = now
+			errorf("P1 Meter unreachable for %s, %d attempts: %v", now.Sub(failingSince).Round(time.Second), attempts, err)
+		default:
+			debugf("reconnect attempt %d failed: %v", attempts, err)
+		}
 
 		select {
 		case <-ctx.Done():

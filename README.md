@@ -60,7 +60,9 @@ be set three ways. **Flag > environment variable > config file > default.**
 | `-batch-size` | `P1_BATCH_SIZE` | `2000` | Push early at this many buffered samples |
 | `-max-buffered` | `P1_MAX_BUFFERED` | `200000` | Samples kept while VictoriaMetrics is down (~1.5 h) |
 | `-stall-timeout` | `P1_STALL_TIMEOUT` | `30s` | Reconnect when no message arrives for this long |
-| `-verbose` | `P1_VERBOSE` | `false` | Log every measurement |
+| `-log-level` | `P1_LOG_LEVEL` | `info` | `debug` (every measurement), `info`, `warn` or `error` (failures only) |
+| `-log-timestamps` | `P1_LOG_TIMESTAMPS` | `true` | Date/time and `p1logger:` prefix; set `false` under syslog or journald |
+| `-verbose` | `P1_VERBOSE` | `false` | Shorthand for `-log-level=debug` |
 | `-sandbox` | `P1_SANDBOX` | `true` | pledge/unveil on OpenBSD |
 | `-check` | | | Validate the configuration, print it (token hidden) and exit |
 | `-version` | | | Print version and exit |

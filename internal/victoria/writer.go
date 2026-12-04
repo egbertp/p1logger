@@ -24,7 +24,11 @@ type Writer struct {
 	FlushInterval time.Duration
 	BatchSize     int // flush early when this many lines are buffered
 	MaxBuffered   int
-	Logf          func(format string, args ...any)
+	Errorf        func(format string, args ...any) // push failures
+	Infof         func(format string, args ...any) // recovery after failures
+
+	// While pushes keep failing, repeat the error at most this often.
+	ErrorRepeat time.Duration
 
 	client *http.Client
 	mu     sync.Mutex
@@ -50,6 +54,7 @@ func NewWriter(baseURL string) *Writer {
 		MaxBuffered:   200_000,
 		client:        &http.Client{Timeout: 15 * time.Second},
 		kick:          make(chan struct{}, 1),
+		ErrorRepeat:   5 * time.Minute,
 	}
 }
 
@@ -86,12 +91,18 @@ func (w *Writer) Run(ctx context.Context) {
 	ticker := time.NewTicker(w.FlushInterval)
 	defer ticker.Stop()
 
+	var (
+		failingSince time.Time // zero while pushes succeed
+		lastReported time.Time
+		failures     int
+	)
+
 	for {
 		select {
 		case <-ctx.Done():
 			final, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			if err := w.Flush(final); err != nil {
-				w.logf("final flush failed, %d samples lost: %v", w.buffered(), err)
+				call(w.Errorf, "final flush failed, %d samples lost: %v", w.buffered(), err)
 			}
 			cancel()
 			return
@@ -99,8 +110,23 @@ func (w *Writer) Run(ctx context.Context) {
 		case <-w.kick:
 		}
 
-		if err := w.Flush(ctx); err != nil {
-			w.logf("push to VictoriaMetrics failed (%d samples buffered): %v", w.buffered(), err)
+		err := w.Flush(ctx)
+		now := time.Now()
+		switch {
+		case err != nil && failingSince.IsZero():
+			failingSince, lastReported, failures = now, now, 1
+			call(w.Errorf, "push to VictoriaMetrics failed (%d samples buffered): %v", w.buffered(), err)
+		case err != nil:
+			failures++
+			if now.Sub(lastReported) >= w.ErrorRepeat {
+				lastReported = now
+				call(w.Errorf, "push to VictoriaMetrics still failing for %s, %d attempts (%d samples buffered): %v",
+					now.Sub(failingSince).Round(time.Second), failures, w.buffered(), err)
+			}
+		case !failingSince.IsZero():
+			call(w.Infof, "push to VictoriaMetrics recovered after %s and %d failed attempts",
+				now.Sub(failingSince).Round(time.Second), failures)
+			failingSince, failures = time.Time{}, 0
 		}
 	}
 }
@@ -173,9 +199,9 @@ func (w *Writer) buffered() int {
 	return len(w.buf)
 }
 
-func (w *Writer) logf(format string, args ...any) {
-	if w.Logf != nil {
-		w.Logf(format, args...)
+func call(f func(string, ...any), format string, args ...any) {
+	if f != nil {
+		f(format, args...)
 	}
 }
 

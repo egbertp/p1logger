@@ -108,3 +108,46 @@ func TestRunFinalFlush(t *testing.T) {
 		t.Fatalf("expected final flush on shutdown, got %d pushes", got.Load())
 	}
 }
+
+func TestRunReportsFailuresOnce(t *testing.T) {
+	var fail atomic.Bool
+	fail.Store(true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if fail.Load() {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	var mu sync.Mutex
+	var errs, infos []string
+	w := NewWriter(srv.URL)
+	w.FlushInterval = 10 * time.Millisecond
+	w.Errorf = func(f string, _ ...any) { mu.Lock(); errs = append(errs, f); mu.Unlock() }
+	w.Infof = func(f string, _ ...any) { mu.Lock(); infos = append(infos, f); mu.Unlock() }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { w.Run(ctx); close(done) }()
+
+	w.Add([]convert.Sample{sample(1)})
+	time.Sleep(150 * time.Millisecond) // ~15 failed pushes
+	fail.Store(false)
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	<-done
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(errs) != 1 {
+		t.Errorf("expected 1 error line while VictoriaMetrics was down, got %d: %q", len(errs), errs)
+	}
+	if len(infos) != 1 || !strings.Contains(infos[0], "recovered") {
+		t.Errorf("expected one recovery line, got %q", infos)
+	}
+	if st := w.Stats(); st.Failures < 5 || st.Written != 1 {
+		t.Errorf("unexpected stats %+v", st)
+	}
+}

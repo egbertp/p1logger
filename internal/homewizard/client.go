@@ -25,11 +25,12 @@ var ErrUnauthorized = errors.New("device rejected the token")
 
 // Client streams measurements from a P1 Meter over the websocket API.
 type Client struct {
-	Host         string        // IP address or host name of the P1 Meter
-	Token        string        // local API v2 token
-	TLS          *tls.Config   // from NewTLSConfig
-	StallTimeout time.Duration // reconnect when no message arrives for this long
-	Logf         func(format string, args ...any)
+	Host         string                           // IP address or host name of the P1 Meter
+	Token        string                           // local API v2 token
+	TLS          *tls.Config                      // from NewTLSConfig
+	StallTimeout time.Duration                    // reconnect when no message arrives for this long
+	Infof        func(format string, args ...any) // connected
+	Warnf        func(format string, args ...any) // skipped or rejected messages
 }
 
 // Stream connects, authorizes, subscribes to the measurement topic and calls
@@ -63,7 +64,7 @@ func (c *Client) Stream(ctx context.Context, handle func(Measurement)) error {
 		return err
 	}
 
-	c.logf("connected to %s, subscribed to measurement", c.Host)
+	call(c.Infof, "connected to %s, subscribed to measurement", c.Host)
 
 	for {
 		msg, err := readMessage(conn, stall)
@@ -78,12 +79,12 @@ func (c *Client) Stream(ctx context.Context, handle func(Measurement)) error {
 		case "measurement":
 			m, perr := ParseMeasurement(msg.Data)
 			if perr != nil {
-				c.logf("skipping measurement: %v", perr)
+				call(c.Warnf, "skipping measurement: %v", perr)
 				continue
 			}
 			handle(m)
 		case "error":
-			c.logf("device error: %s", string(msg.Data))
+			call(c.Warnf, "device error: %s", string(msg.Data))
 		}
 	}
 }
@@ -144,8 +145,8 @@ func writeJSON(conn *ws.Conn, v any) error {
 	return nil
 }
 
-func (c *Client) logf(format string, args ...any) {
-	if c.Logf != nil {
-		c.Logf(format, args...)
+func call(f func(string, ...any), format string, args ...any) {
+	if f != nil {
+		f(format, args...)
 	}
 }

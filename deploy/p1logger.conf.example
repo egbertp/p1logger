@@ -71,7 +71,23 @@ VM_URL=http://127.0.0.1:8428
 
 # --- Process ---------------------------------------------------------------
 
-# Log every measurement (noisy: one line per second).
+# What is logged:
+#   error  only failures: P1 Meter connection lost or unreachable, pushes to
+#          VictoriaMetrics failing, a rejected token. While a failure lasts it
+#          is repeated at most every 5 minutes; nothing is logged on recovery.
+#   warn   also configuration warnings (e.g. P1_SERIAL not set) and messages
+#          the meter sent that could not be used
+#   info   also start-up, (re)connected and recovered messages
+#   debug  also every measurement and every failed reconnect attempt (noisy:
+#          one line per second)
+#P1_LOG_LEVEL=info
+
+# Prefix log lines with date, time and "p1logger:". Turn off when the output
+# goes to syslog (OpenBSD rc.d) or journald (systemd): they add both already.
+#P1_LOG_TIMESTAMPS=true
+
+# Shorthand for P1_LOG_LEVEL=debug; ignored when P1_LOG_LEVEL is set to
+# anything other than info.
 #P1_VERBOSE=false
 
 # On OpenBSD: after start-up, unveil(2) hides the whole filesystem except

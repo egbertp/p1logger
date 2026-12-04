@@ -8,6 +8,7 @@
 #   rcctl enable p1logger
 #   rcctl order victoriametrics p1logger   # start after VictoriaMetrics
 #   rcctl start p1logger
+#   rcctl -d configtest p1logger           # show what -check reports
 #
 # Output goes to syslog as daemon.info with tag "p1logger" (/var/log/daemon).
 
@@ -22,10 +23,12 @@ daemon_logger="daemon.info"
 rc_bg=YES
 rc_reload=NO
 
-# Refuse to start with a broken config or unreadable token. The check runs as
+# Runs before every start, and on its own with `rcctl -d configtest p1logger`.
+# Refuses to start with a broken config or unreadable token. It runs as
 # _p1logger, so file permission mistakes show up here and not as a crash loop.
-rc_pre() {
-	${rcexec} "${daemon} ${daemon_flags} -check" >/dev/null
+rc_configtest() {
+	su -fl -c ${daemon_class} -s /bin/sh ${daemon_user} \
+		-c "${daemon} ${daemon_flags} -check"
 }
 
 rc_cmd $1

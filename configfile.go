@@ -27,7 +27,9 @@ var configKeys = map[string]string{ //nolint:gosec // G101: setting names and he
 	"P1_BATCH_SIZE":     "push early at this many samples",
 	"P1_MAX_BUFFERED":   "samples kept while VictoriaMetrics is down",
 	"P1_STALL_TIMEOUT":  "reconnect after this long without messages",
-	"P1_VERBOSE":        "log every measurement",
+	"P1_LOG_LEVEL":      "debug, info, warn or error",
+	"P1_LOG_TIMESTAMPS": "prefix log lines with date and time",
+	"P1_VERBOSE":        "shorthand for P1_LOG_LEVEL=debug",
 	"P1_SANDBOX":        "pledge/unveil on OpenBSD",
 }
 
