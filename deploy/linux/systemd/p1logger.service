@@ -2,8 +2,9 @@
 #   install -m 0755 p1logger /usr/local/bin/p1logger
 #   install -m 0644 deploy/systemd/p1logger.service /etc/systemd/system/
 #   install -d -m 0700 /etc/p1logger
-#   install -m 0600 /dev/null /etc/p1logger/token        # then paste the token
-#   printf 'P1_HOST=192.168.1.50\nP1_SERIAL=<serial>\n' > /etc/p1logger/p1logger.env
+#   install -m 0600 deploy/p1logger.conf.example /etc/p1logger/p1logger.conf   # set P1_HOST, P1_SERIAL
+#   install -m 0600 /dev/null /etc/p1logger/token
+#   p1logger pair -config /etc/p1logger/p1logger.conf > /etc/p1logger/token
 #   systemctl daemon-reload && systemctl enable --now p1logger
 [Unit]
 Description=HomeWizard P1 Meter to VictoriaMetrics
@@ -11,7 +12,8 @@ Wants=network-online.target
 After=network-online.target victoriametrics.service
 
 [Service]
-EnvironmentFile=/etc/p1logger/p1logger.env
+# The config file doubles as an EnvironmentFile (same KEY=value format).
+EnvironmentFile=/etc/p1logger/p1logger.conf
 # The token is handed over as a credential; the service never reads /etc/p1logger directly.
 LoadCredential=token:/etc/p1logger/token
 ExecStart=/usr/local/bin/p1logger -token-file ${CREDENTIALS_DIRECTORY}/token

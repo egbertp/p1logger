@@ -1,0 +1,31 @@
+#!/bin/ksh
+#
+# /etc/rc.d/p1logger: HomeWizard P1 Meter -> VictoriaMetrics
+#
+# Install as root:wheel 0555. Settings live in /etc/p1logger/p1logger.conf;
+# see deploy/openbsd/README.md for the full set-up.
+#
+#   rcctl enable p1logger
+#   rcctl order victoriametrics p1logger   # start after VictoriaMetrics
+#   rcctl start p1logger
+#
+# Output goes to syslog as daemon.info with tag "p1logger" (/var/log/daemon).
+
+daemon="/usr/local/bin/p1logger"
+daemon_flags="-config /etc/p1logger/p1logger.conf"
+daemon_user="_p1logger"
+daemon_logger="daemon.info"
+
+. /etc/rc.d/rc.subr
+
+# p1logger stays in the foreground; rc.subr backgrounds it.
+rc_bg=YES
+rc_reload=NO
+
+# Refuse to start with a broken config or unreadable token. The check runs as
+# _p1logger, so file permission mistakes show up here and not as a crash loop.
+rc_pre() {
+	${rcexec} "${daemon} ${daemon_flags} -check" >/dev/null
+}
+
+rc_cmd $1

@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -19,6 +21,7 @@ import (
 
 	"knutsel.space/p1logger/internal/convert"
 	"knutsel.space/p1logger/internal/homewizard"
+	"knutsel.space/p1logger/internal/sandbox"
 	"knutsel.space/p1logger/internal/victoria"
 )
 
@@ -30,12 +33,15 @@ var (
 )
 
 type config struct {
+	configFile                      string
 	host, serial, tokenFile, caFile string
+	token                           string // from P1_TOKEN (env or config file)
 	vmURL, prefix, tz, timestamps   string
 	labels                          labelFlag
 	flushInterval, stallTimeout     time.Duration
 	batchSize, maxBuffered          int
-	verbose, showVersion            bool
+	verbose, sandbox                bool
+	showVersion, check              bool
 }
 
 func main() {
@@ -46,7 +52,10 @@ func main() {
 		os.Exit(runPair(os.Args[2:]))
 	}
 
-	cfg := parseFlags(os.Args[1:])
+	cfg, err := parseFlags(os.Args[1:])
+	if err != nil {
+		log.Fatal(err)
+	}
 	if cfg.showVersion {
 		fmt.Printf("p1logger %s (commit %s, built %s)\n", version, commit, date)
 		return
@@ -57,41 +66,115 @@ func main() {
 	}
 }
 
-func parseFlags(args []string) config {
+// settings resolves a setting: environment first, then the config file.
+type settings map[string]string
+
+func (s settings) get(key, fallback string) string {
+	if v, ok := os.LookupEnv(key); ok && v != "" {
+		return v
+	}
+	if v, ok := s[key]; ok && v != "" {
+		return v
+	}
+	return fallback
+}
+
+// parseFlags applies flag > environment > config file > built-in default.
+func parseFlags(args []string) (config, error) {
 	var cfg config
+
+	src := settings{}
+	if path := configPathFromArgs(args); path != "" {
+		vals, err := loadConfigFile(path)
+		if err != nil {
+			return cfg, err
+		}
+		src = vals
+	}
+
+	var errs []error
+	duration := func(key string, def time.Duration) time.Duration {
+		v := src.get(key, "")
+		if v == "" {
+			return def
+		}
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", key, err))
+		}
+		return d
+	}
+	integer := func(key string, def int) int {
+		v := src.get(key, "")
+		if v == "" {
+			return def
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", key, err))
+		}
+		return n
+	}
+	boolean := func(key string, def bool) bool {
+		v := src.get(key, "")
+		if v == "" {
+			return def
+		}
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", key, err))
+		}
+		return b
+	}
+
 	fs := flag.NewFlagSet("p1logger", flag.ExitOnError)
-	fs.StringVar(&cfg.host, "host", os.Getenv("P1_HOST"), "IP address or host name of the P1 Meter [P1_HOST]")
-	fs.StringVar(&cfg.serial, "serial", os.Getenv("P1_SERIAL"), "expected device serial, pins the TLS certificate to this meter [P1_SERIAL]")
-	fs.StringVar(&cfg.tokenFile, "token-file", os.Getenv("P1_TOKEN_FILE"), "file containing the API v2 token (or set P1_TOKEN) [P1_TOKEN_FILE]")
-	fs.StringVar(&cfg.caFile, "ca-file", os.Getenv("P1_CA_FILE"), "PEM file overriding the embedded HomeWizard CA [P1_CA_FILE]")
-	fs.StringVar(&cfg.vmURL, "vm-url", getEnv("VM_URL", "http://127.0.0.1:8428"), "VictoriaMetrics base URL [VM_URL]")
-	fs.StringVar(&cfg.prefix, "prefix", getEnv("P1_PREFIX", "p1"), "metric name prefix [P1_PREFIX]")
-	fs.StringVar(&cfg.timestamps, "timestamps", getEnv("P1_TIMESTAMPS", "receive"), "sample time: receive (local clock, ms) or meter (smart meter clock, s) [P1_TIMESTAMPS]")
-	fs.StringVar(&cfg.tz, "tz", getEnv("P1_TZ", "Europe/Amsterdam"), "time zone of the smart meter timestamps [P1_TZ]")
+	fs.StringVar(&cfg.configFile, "config", os.Getenv("P1_CONFIG"), "config file with KEY=value settings [P1_CONFIG]")
+	fs.StringVar(&cfg.host, "host", src.get("P1_HOST", ""), "IP address or host name of the P1 Meter [P1_HOST]")
+	fs.StringVar(&cfg.serial, "serial", src.get("P1_SERIAL", ""), "expected device serial, pins the TLS certificate to this meter [P1_SERIAL]")
+	fs.StringVar(&cfg.tokenFile, "token-file", src.get("P1_TOKEN_FILE", ""), "file containing the API v2 token (or set P1_TOKEN) [P1_TOKEN_FILE]")
+	fs.StringVar(&cfg.caFile, "ca-file", src.get("P1_CA_FILE", ""), "PEM file overriding the embedded HomeWizard CA [P1_CA_FILE]")
+	fs.StringVar(&cfg.vmURL, "vm-url", src.get("VM_URL", "http://127.0.0.1:8428"), "VictoriaMetrics base URL [VM_URL]")
+	fs.StringVar(&cfg.prefix, "prefix", src.get("P1_PREFIX", "p1"), "metric name prefix [P1_PREFIX]")
+	fs.StringVar(&cfg.timestamps, "timestamps", src.get("P1_TIMESTAMPS", "receive"), "sample time: receive (local clock, ms) or meter (smart meter clock, s) [P1_TIMESTAMPS]")
+	fs.StringVar(&cfg.tz, "tz", src.get("P1_TZ", "Europe/Amsterdam"), "time zone of the smart meter timestamps [P1_TZ]")
 	fs.Var(&cfg.labels, "label", "extra label name=value added to every series, repeatable [P1_LABELS, comma separated]")
-	fs.DurationVar(&cfg.flushInterval, "flush-interval", 10*time.Second, "push interval to VictoriaMetrics")
-	fs.DurationVar(&cfg.stallTimeout, "stall-timeout", 30*time.Second, "reconnect when no message arrives for this long")
-	fs.IntVar(&cfg.batchSize, "batch-size", 2000, "push early when this many samples are buffered")
-	fs.IntVar(&cfg.maxBuffered, "max-buffered", 200000, "samples kept in memory while VictoriaMetrics is down (oldest dropped)")
-	fs.BoolVar(&cfg.verbose, "verbose", false, "log every measurement")
+	fs.DurationVar(&cfg.flushInterval, "flush-interval", duration("P1_FLUSH_INTERVAL", 10*time.Second), "push interval to VictoriaMetrics [P1_FLUSH_INTERVAL]")
+	fs.DurationVar(&cfg.stallTimeout, "stall-timeout", duration("P1_STALL_TIMEOUT", 30*time.Second), "reconnect when no message arrives for this long [P1_STALL_TIMEOUT]")
+	fs.IntVar(&cfg.batchSize, "batch-size", integer("P1_BATCH_SIZE", 2000), "push early when this many samples are buffered [P1_BATCH_SIZE]")
+	fs.IntVar(&cfg.maxBuffered, "max-buffered", integer("P1_MAX_BUFFERED", 200000), "samples kept in memory while VictoriaMetrics is down (oldest dropped) [P1_MAX_BUFFERED]")
+	fs.BoolVar(&cfg.verbose, "verbose", boolean("P1_VERBOSE", false), "log every measurement [P1_VERBOSE]")
+	fs.BoolVar(&cfg.sandbox, "sandbox", boolean("P1_SANDBOX", true), "restrict the process with pledge(2)/unveil(2) on OpenBSD [P1_SANDBOX]")
+	fs.BoolVar(&cfg.check, "check", false, "validate the configuration, print it and exit")
 	fs.BoolVar(&cfg.showVersion, "version", false, "print version and exit")
+	if err := errors.Join(errs...); err != nil {
+		return cfg, err
+	}
 	_ = fs.Parse(args)
 
-	if env := os.Getenv("P1_LABELS"); env != "" && len(cfg.labels) == 0 {
-		for _, kv := range strings.Split(env, ",") {
+	cfg.token = strings.TrimSpace(src.get("P1_TOKEN", ""))
+
+	if v := src.get("P1_LABELS", ""); v != "" && len(cfg.labels) == 0 {
+		for _, kv := range strings.Split(v, ",") {
 			if err := cfg.labels.Set(kv); err != nil {
-				log.Fatalf("P1_LABELS: %v", err)
+				return cfg, fmt.Errorf("P1_LABELS: %w", err)
 			}
 		}
 	}
-	return cfg
+
+	switch {
+	case cfg.flushInterval <= 0, cfg.stallTimeout <= 0:
+		return cfg, errors.New("flush interval and stall timeout must be positive")
+	case cfg.batchSize <= 0, cfg.maxBuffered < cfg.batchSize:
+		return cfg, errors.New("batch size must be positive and max-buffered at least the batch size")
+	}
+	return cfg, nil
 }
 
 func run(cfg config) error {
 	if cfg.host == "" {
 		return errors.New("-host (or P1_HOST) is required")
 	}
-	token, err := readToken(cfg.tokenFile)
+	token, err := readToken(cfg.tokenFile, cfg.token)
 	if err != nil {
 		return err
 	}
@@ -101,9 +184,6 @@ func run(cfg config) error {
 	}
 	if cfg.timestamps != "receive" && cfg.timestamps != "meter" {
 		return fmt.Errorf("-timestamps must be receive or meter, got %q", cfg.timestamps)
-	}
-	if cfg.serial == "" {
-		log.Printf("warning: -serial not set, accepting any HomeWizard device certificate; set it to pin this meter")
 	}
 
 	var peerLogged atomic.Bool
@@ -118,6 +198,28 @@ func run(cfg config) error {
 	})
 	if err != nil {
 		return err
+	}
+
+	if cfg.check {
+		printConfig(cfg)
+		return nil
+	}
+	if cfg.serial == "" {
+		log.Printf("warning: -serial not set, accepting any HomeWizard device certificate; set it to pin this meter")
+	}
+
+	// Everything from disk is loaded now. An https VictoriaMetrics URL needs
+	// the system CA bundle, which can't be read after unveil: load it first.
+	if strings.HasPrefix(cfg.vmURL, "https://") {
+		if _, perr := x509.SystemCertPool(); perr != nil {
+			return fmt.Errorf("system CA pool: %w", perr)
+		}
+	}
+	if cfg.sandbox && sandbox.Supported {
+		if serr := sandbox.Restrict(); serr != nil {
+			return serr
+		}
+		log.Printf("sandboxed: unveil(2) hides the filesystem, pledge(2) %q", sandbox.Promises)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -165,6 +267,49 @@ func run(cfg config) error {
 
 	<-writerDone
 	return err
+}
+
+// printConfig shows the effective settings for -check, without the token.
+func printConfig(cfg config) {
+	serial := cfg.serial
+	if serial == "" {
+		serial = "(not set: any HomeWizard device is accepted)"
+	}
+	tokenSrc := "P1_TOKEN"
+	if cfg.tokenFile != "" {
+		tokenSrc = cfg.tokenFile
+	}
+	ca := "embedded HomeWizard Appliance Access CA"
+	if cfg.caFile != "" {
+		ca = cfg.caFile
+	}
+	sb := "off"
+	if cfg.sandbox && sandbox.Supported {
+		sb = "pledge " + strconv.Quote(sandbox.Promises) + ", unveil"
+	} else if cfg.sandbox {
+		sb = "not available on this OS"
+	}
+	rows := [][2]string{
+		{"config file", cfg.configFile},
+		{"host", cfg.host},
+		{"serial", serial},
+		{"token", "read OK from " + tokenSrc},
+		{"ca", ca},
+		{"vm url", cfg.vmURL},
+		{"prefix", cfg.prefix},
+		{"labels", cfg.labels.String()},
+		{"timestamps", cfg.timestamps + " (tz " + cfg.tz + ")"},
+		{"flush interval", cfg.flushInterval.String()},
+		{"batch size", strconv.Itoa(cfg.batchSize)},
+		{"max buffered", strconv.Itoa(cfg.maxBuffered)},
+		{"stall timeout", cfg.stallTimeout.String()},
+		{"verbose", strconv.FormatBool(cfg.verbose)},
+		{"sandbox", sb},
+	}
+	for _, r := range rows {
+		fmt.Printf("%-15s %s\n", r[0]+":", r[1])
+	}
+	fmt.Println("configuration OK")
 }
 
 // streamForever reconnects with exponential backoff and jitter.
@@ -231,11 +376,22 @@ func reportSelf(ctx context.Context, w *victoria.Writer, conv *convert.Converter
 }
 
 func runPair(args []string) int {
+	src := settings{}
+	if path := configPathFromArgs(args); path != "" {
+		vals, err := loadConfigFile(path)
+		if err != nil {
+			log.Print(err)
+			return 2
+		}
+		src = vals
+	}
+
 	fs := flag.NewFlagSet("pair", flag.ExitOnError)
-	host := fs.String("host", os.Getenv("P1_HOST"), "IP address or host name of the P1 Meter [P1_HOST]")
+	_ = fs.String("config", "", "config file to take -host, -serial and -ca-file from [P1_CONFIG]")
+	host := fs.String("host", src.get("P1_HOST", ""), "IP address or host name of the P1 Meter [P1_HOST]")
 	name := fs.String("name", "p1logger", "user name to create (stored as local/<name>)")
-	serial := fs.String("serial", os.Getenv("P1_SERIAL"), "expected device serial [P1_SERIAL]")
-	caFile := fs.String("ca-file", os.Getenv("P1_CA_FILE"), "PEM file overriding the embedded HomeWizard CA")
+	serial := fs.String("serial", src.get("P1_SERIAL", ""), "expected device serial [P1_SERIAL]")
+	caFile := fs.String("ca-file", src.get("P1_CA_FILE", ""), "PEM file overriding the embedded HomeWizard CA [P1_CA_FILE]")
 	timeout := fs.Duration("timeout", 2*time.Minute, "how long to wait for the button press")
 	_ = fs.Parse(args)
 
@@ -267,7 +423,7 @@ func runPair(args []string) int {
 	return 0
 }
 
-func readToken(file string) (string, error) {
+func readToken(file, inline string) (string, error) {
 	if file != "" {
 		b, err := os.ReadFile(file) //nolint:gosec // path is chosen by the operator
 		if err != nil {
@@ -278,17 +434,10 @@ func readToken(file string) (string, error) {
 		}
 		return "", errors.New("token file is empty")
 	}
-	if t := strings.TrimSpace(os.Getenv("P1_TOKEN")); t != "" {
-		return t, nil
+	if inline != "" {
+		return inline, nil
 	}
 	return "", errors.New("no token: use -token-file or P1_TOKEN (create one with: p1logger pair -host <ip>)")
-}
-
-func getEnv(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
 }
 
 type labelFlag []convert.Label

@@ -1,0 +1,80 @@
+# p1logger configuration
+#
+# Install as /etc/p1logger/p1logger.conf, owner root, group _p1logger, mode 0640.
+# Format: KEY=value, one per line. # starts a comment. Quotes are optional.
+# Unknown or duplicate keys are rejected at start-up.
+#
+# Precedence: command-line flag > environment variable > this file > default.
+# Validate with:  doas -u _p1logger p1logger -config /etc/p1logger/p1logger.conf -check
+
+# --- P1 Meter --------------------------------------------------------------
+
+# IP address (or host name) of the P1 Meter. Required.
+# Give it a fixed DHCP lease on the router so it never moves.
+P1_HOST=192.168.1.50
+
+# Serial of the meter (12 hex digits, also on the label and in the HomeWizard
+# app). Pins TLS to this one device: the certificate must be
+# appliance/p1dongle/<serial>, signed by the HomeWizard CA. Strongly recommended.
+# p1logger logs the certificate name on first connect if you leave it out.
+#P1_SERIAL=5c2fafaabbcc
+
+# File holding the API v2 token (create it with: p1logger pair).
+# Keep it root:_p1logger 0640.
+P1_TOKEN_FILE=/etc/p1logger/token
+
+# Alternatively the token itself. p1logger refuses to start when this file
+# contains P1_TOKEN and is readable by "others". Prefer P1_TOKEN_FILE.
+#P1_TOKEN=0123456789ABCDEF0123456789ABCDEF
+
+# PEM file replacing the embedded HomeWizard "Appliance Access CA"
+# (valid until 2031-12-16). Only needed if HomeWizard ever rotates it.
+#P1_CA_FILE=/etc/p1logger/homewizard-ca.pem
+
+# --- VictoriaMetrics -------------------------------------------------------
+
+# Base URL. user:password@ in the URL is sent as basic auth. For https the
+# system CA bundle is loaded before the sandbox is entered.
+VM_URL=http://127.0.0.1:8428
+
+# Metric name prefix: p1_power_watts, p1_energy_import_kwh_total, ...
+#P1_PREFIX=p1
+
+# Extra labels added to every series, comma separated name=value pairs.
+#P1_LABELS=site=abcoude,host=gatekeeper-sff
+
+# --- Timestamps ------------------------------------------------------------
+
+# receive = local clock when the telegram arrives (millisecond resolution)
+# meter   = the smart meter's own clock (1 second resolution)
+#P1_TIMESTAMPS=receive
+
+# Time zone of the smart meter's timestamps (DSMR sends local time). Used
+# for P1_TIMESTAMPS=meter and for p1_external_timestamp_seconds (gas).
+#P1_TZ=Europe/Amsterdam
+
+# --- Buffering and reconnects ----------------------------------------------
+
+# How often buffered samples are pushed to VictoriaMetrics (Go duration).
+#P1_FLUSH_INTERVAL=10s
+
+# Push earlier once this many samples are buffered.
+#P1_BATCH_SIZE=2000
+
+# Samples kept in memory while VictoriaMetrics is unreachable; the oldest are
+# dropped beyond this. About 35 samples per telegram, one telegram a second,
+# so 200000 is roughly 1.5 hours (~20 MB).
+#P1_MAX_BUFFERED=200000
+
+# Reconnect when the meter sends nothing for this long.
+#P1_STALL_TIMEOUT=30s
+
+# --- Process ---------------------------------------------------------------
+
+# Log every measurement (noisy: one line per second).
+#P1_VERBOSE=false
+
+# On OpenBSD: after start-up, unveil(2) hides the whole filesystem except
+# /etc/resolv.conf and /etc/hosts, and pledge(2) limits the process to
+# "stdio inet dns". Only switch off to debug a suspected pledge violation.
+#P1_SANDBOX=true

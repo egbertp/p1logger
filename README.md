@@ -20,41 +20,54 @@ websocket) into **VictoriaMetrics**.
 ## Quick start
 
 ```sh
-# 1. Create a token: run this, then press the button on the P1 Meter.
-p1logger pair -host 192.168.1.50 > /etc/p1logger/token
-chmod 600 /etc/p1logger/token
+# 1. Config: copy the example and set at least P1_HOST and P1_SERIAL.
+cp deploy/p1logger.conf.example /etc/p1logger/p1logger.conf
 
-# 2. Run. The log shows the certificate name, e.g. appliance/p1dongle/5c2fafaabbcc;
-#    put that serial in -serial to pin the meter.
-p1logger -host 192.168.1.50 -serial 5c2fafaabbcc -token-file /etc/p1logger/token
+# 2. Token: run this, then press the button on the P1 Meter.
+p1logger pair -config /etc/p1logger/p1logger.conf > /etc/p1logger/token
+
+# 3. Check, then run.
+p1logger -config /etc/p1logger/p1logger.conf -check
+p1logger -config /etc/p1logger/p1logger.conf
 ```
 
-Service files: [`deploy/openbsd/p1logger`](deploy/openbsd/p1logger) (rc.d) and
-[`deploy/systemd/p1logger.service`](deploy/systemd/p1logger.service) (hardened).
+- **OpenBSD:** service user, rc.d script, boot order, syslog and pf are in
+  [`deploy/openbsd/README.md`](deploy/openbsd/README.md). On OpenBSD
+  p1logger sandboxes itself with pledge(2) and unveil(2) after start-up.
+- **Linux:** [`deploy/systemd/p1logger.service`](deploy/systemd/p1logger.service).
+  The config file format also works as a systemd `EnvironmentFile`.
 
-## Options
+## Configuration
 
-Every option can also be set with the environment variable in brackets.
+All options are documented in
+[`deploy/p1logger.conf.example`](deploy/p1logger.conf.example). Each one can
+be set three ways. **Flag > environment variable > config file > default.**
 
-| Flag | Default | |
-|---|---|---|
-| `-host` [`P1_HOST`] | | IP address of the P1 Meter (required) |
-| `-serial` [`P1_SERIAL`] | | Expected serial; rejects any other device certificate |
-| `-token-file` [`P1_TOKEN_FILE`] | | File with the API token (or set `P1_TOKEN`) |
-| `-ca-file` [`P1_CA_FILE`] | embedded | Override the HomeWizard CA |
-| `-vm-url` [`VM_URL`] | `http://127.0.0.1:8428` | VictoriaMetrics base URL (`user:pass@` in the URL is used for basic auth) |
-| `-prefix` [`P1_PREFIX`] | `p1` | Metric name prefix |
-| `-label name=value` [`P1_LABELS`] | | Extra label on every series, repeatable (env: comma separated) |
-| `-timestamps` [`P1_TIMESTAMPS`] | `receive` | `receive` = local clock in ms, `meter` = smart meter clock (1 s resolution) |
-| `-tz` [`P1_TZ`] | `Europe/Amsterdam` | Time zone of the meter's timestamps |
-| `-flush-interval` | `10s` | Push interval |
-| `-batch-size` | `2000` | Push early at this many buffered samples |
-| `-max-buffered` | `200000` | Samples kept while VictoriaMetrics is down (~1.5 h) |
-| `-stall-timeout` | `30s` | Reconnect when no message arrives for this long |
-| `-verbose` | | Log every measurement |
+| Flag | Env / config key | Default | |
+|---|---|---|---|
+| `-config` | `P1_CONFIG` | | Config file with `KEY=value` lines |
+| `-host` | `P1_HOST` | | IP address of the P1 Meter (required) |
+| `-serial` | `P1_SERIAL` | | Expected serial; rejects any other device certificate |
+| `-token-file` | `P1_TOKEN_FILE` | | File with the API token |
+| | `P1_TOKEN` | | The token itself (config file must not be world-readable) |
+| `-ca-file` | `P1_CA_FILE` | embedded | Override the HomeWizard CA |
+| `-vm-url` | `VM_URL` | `http://127.0.0.1:8428` | VictoriaMetrics base URL (`user:pass@` = basic auth) |
+| `-prefix` | `P1_PREFIX` | `p1` | Metric name prefix |
+| `-label name=value` | `P1_LABELS` | | Extra labels, flag repeatable, key comma separated |
+| `-timestamps` | `P1_TIMESTAMPS` | `receive` | `receive` = local clock (ms), `meter` = meter clock (1 s) |
+| `-tz` | `P1_TZ` | `Europe/Amsterdam` | Time zone of the meter's timestamps |
+| `-flush-interval` | `P1_FLUSH_INTERVAL` | `10s` | Push interval |
+| `-batch-size` | `P1_BATCH_SIZE` | `2000` | Push early at this many buffered samples |
+| `-max-buffered` | `P1_MAX_BUFFERED` | `200000` | Samples kept while VictoriaMetrics is down (~1.5 h) |
+| `-stall-timeout` | `P1_STALL_TIMEOUT` | `30s` | Reconnect when no message arrives for this long |
+| `-verbose` | `P1_VERBOSE` | `false` | Log every measurement |
+| `-sandbox` | `P1_SANDBOX` | `true` | pledge/unveil on OpenBSD |
+| `-check` | | | Validate the configuration, print it (token hidden) and exit |
+| `-version` | | | Print version and exit |
 
-The token is deliberately not accepted as a flag: command-line arguments are
-visible to every user via `ps`.
+Unknown or duplicate keys in the config file are errors, so typos don't go
+unnoticed. The token can't be given as a flag, because command-line
+arguments are visible to every user via `ps`.
 
 ## Metrics
 

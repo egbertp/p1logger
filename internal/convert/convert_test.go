@@ -1,6 +1,7 @@
 package convert
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -26,11 +27,12 @@ func TestConvert(t *testing.T) {
 
 	got := map[string]Sample{}
 	for _, s := range c.Convert(m, now) {
-		key := s.Name
+		var key strings.Builder
+		key.WriteString(s.Name)
 		for _, l := range s.Labels {
-			key += "," + l.Name + "=" + l.Value
+			key.WriteString("," + l.Name + "=" + l.Value)
 		}
-		got[key] = s
+		got[key.String()] = s
 	}
 
 	want := map[string]float64{
