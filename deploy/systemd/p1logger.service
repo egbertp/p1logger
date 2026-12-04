@@ -1,0 +1,41 @@
+# Install:
+#   install -m 0755 p1logger /usr/local/bin/p1logger
+#   install -m 0644 deploy/systemd/p1logger.service /etc/systemd/system/
+#   install -d -m 0700 /etc/p1logger
+#   install -m 0600 /dev/null /etc/p1logger/token        # then paste the token
+#   printf 'P1_HOST=192.168.1.50\nP1_SERIAL=<serial>\n' > /etc/p1logger/p1logger.env
+#   systemctl daemon-reload && systemctl enable --now p1logger
+[Unit]
+Description=HomeWizard P1 Meter to VictoriaMetrics
+Wants=network-online.target
+After=network-online.target victoriametrics.service
+
+[Service]
+EnvironmentFile=/etc/p1logger/p1logger.env
+# The token is handed over as a credential; the service never reads /etc/p1logger directly.
+LoadCredential=token:/etc/p1logger/token
+ExecStart=/usr/local/bin/p1logger -token-file ${CREDENTIALS_DIRECTORY}/token
+Restart=always
+RestartSec=5
+
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

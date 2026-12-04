@@ -1,0 +1,5 @@
+/p1logger
+/p1logger.exe
+/dist/
+/dist-cross/
+*.token

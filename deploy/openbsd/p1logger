@@ -1,0 +1,23 @@
+#!/bin/ksh
+#
+# OpenBSD rc.d script. Install:
+#   install -m 0555 p1logger /usr/local/bin/p1logger
+#   install -m 0555 deploy/openbsd/p1logger /etc/rc.d/p1logger
+#   useradd -s /sbin/nologin -d /var/empty -L daemon _p1logger
+#   install -d -o root -g _p1logger -m 0750 /etc/p1logger
+#   install -o root -g _p1logger -m 0640 /dev/null /etc/p1logger/token   # then paste the token
+#   rcctl enable p1logger
+#   rcctl set p1logger flags -host 192.168.1.50 -serial <serial> -token-file /etc/p1logger/token
+#   rcctl start p1logger
+# Logs go to syslog (daemon.info): tail -f /var/log/daemon
+
+daemon="/usr/local/bin/p1logger"
+daemon_user="_p1logger"
+daemon_logger="daemon.info"
+
+. /etc/rc.d/rc.subr
+
+rc_bg=YES
+rc_reload=NO
+
+rc_cmd $1

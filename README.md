@@ -1,0 +1,122 @@
+# p1logger
+
+Streams real-time measurements from a **HomeWizard P1 Meter** (local API v2,
+websocket) into **VictoriaMetrics**.
+
+- One static binary, **no third-party Go modules** (stdlib only, including a
+  small RFC 6455 websocket client).
+- Verifies the meter's TLS certificate against the embedded HomeWizard
+  *Appliance Access CA* and, with `-serial`, pins it to your meter.
+- Pushes every DSMR telegram (~1/s) with millisecond timestamps to
+  `/api/v1/import/prometheus`, batched and gzip-compressed.
+- Buffers in memory while VictoriaMetrics is down (bounded, oldest dropped)
+  and flushes on shutdown.
+- Reconnects with exponential backoff and jitter; a stall watchdog reconnects
+  when the meter goes silent.
+- Exports its own health (`p1logger_*`) so you can alert on a stalled feed.
+- Releases for Linux, Windows, macOS, OpenBSD, FreeBSD and NetBSD on amd64,
+  arm64 and armv7.
+
+## Quick start
+
+```sh
+# 1. Create a token: run this, then press the button on the P1 Meter.
+p1logger pair -host 192.168.1.50 > /etc/p1logger/token
+chmod 600 /etc/p1logger/token
+
+# 2. Run. The log shows the certificate name, e.g. appliance/p1dongle/5c2fafaabbcc;
+#    put that serial in -serial to pin the meter.
+p1logger -host 192.168.1.50 -serial 5c2fafaabbcc -token-file /etc/p1logger/token
+```
+
+Service files: [`deploy/openbsd/p1logger`](deploy/openbsd/p1logger) (rc.d) and
+[`deploy/systemd/p1logger.service`](deploy/systemd/p1logger.service) (hardened).
+
+## Options
+
+Every option can also be set with the environment variable in brackets.
+
+| Flag | Default | |
+|---|---|---|
+| `-host` [`P1_HOST`] | | IP address of the P1 Meter (required) |
+| `-serial` [`P1_SERIAL`] | | Expected serial; rejects any other device certificate |
+| `-token-file` [`P1_TOKEN_FILE`] | | File with the API token (or set `P1_TOKEN`) |
+| `-ca-file` [`P1_CA_FILE`] | embedded | Override the HomeWizard CA |
+| `-vm-url` [`VM_URL`] | `http://127.0.0.1:8428` | VictoriaMetrics base URL (`user:pass@` in the URL is used for basic auth) |
+| `-prefix` [`P1_PREFIX`] | `p1` | Metric name prefix |
+| `-label name=value` [`P1_LABELS`] | | Extra label on every series, repeatable (env: comma separated) |
+| `-timestamps` [`P1_TIMESTAMPS`] | `receive` | `receive` = local clock in ms, `meter` = smart meter clock (1 s resolution) |
+| `-tz` [`P1_TZ`] | `Europe/Amsterdam` | Time zone of the meter's timestamps |
+| `-flush-interval` | `10s` | Push interval |
+| `-batch-size` | `2000` | Push early at this many buffered samples |
+| `-max-buffered` | `200000` | Samples kept while VictoriaMetrics is down (~1.5 h) |
+| `-stall-timeout` | `30s` | Reconnect when no message arrives for this long |
+| `-verbose` | | Log every measurement |
+
+The token is deliberately not accepted as a flag: command-line arguments are
+visible to every user via `ps`.
+
+## Metrics
+
+| Series | From API field |
+|---|---|
+| `p1_power_watts` | `power_w` |
+| `p1_phase_power_watts{phase="l1"}` | `power_l1_w` … `power_l3_w` (negative = export) |
+| `p1_voltage_volts`, `p1_phase_voltage_volts{phase}` | `voltage_v`, `voltage_lN_v` |
+| `p1_current_amperes`, `p1_phase_current_amperes{phase}` | `current_a`, `current_lN_a` |
+| `p1_energy_import_kwh_total` | `energy_import_kwh` |
+| `p1_energy_import_tariff_kwh_total{tariff="1"}` | `energy_import_t1_kwh` … `t4` |
+| `p1_energy_export_kwh_total`, `p1_energy_export_tariff_kwh_total{tariff}` | `energy_export_*` |
+| `p1_frequency_hertz` | `frequency_hz` |
+| `p1_voltage_sags_total{phase}`, `p1_voltage_swells_total{phase}` | `voltage_sag/swell_lN_count` |
+| `p1_power_failures_total`, `p1_long_power_failures_total` | `any_/long_power_fail_count` |
+| `p1_average_power_15m_watts`, `p1_monthly_power_peak_watts` | capacity-tariff meters (BE) |
+| `p1_active_tariff` | `tariff` |
+| `p1_meter_info{unique_id,meter_model,protocol_version}` | always 1 |
+| `p1_external_value{type,unit,unique_id}` | gas / water / heat meters |
+| `p1_external_timestamp_seconds{type,unit,unique_id}` | when that meter last reported |
+| `p1_<field>` | any numeric field not listed (new firmware) |
+
+Self-monitoring: `p1logger_messages_total`, `p1logger_reconnects_total`,
+`p1logger_last_message_timestamp_seconds`, `p1logger_samples_written_total`,
+`p1logger_samples_dropped_total`, `p1logger_push_failures_total`,
+`p1logger_build_info{version}`.
+
+Example queries:
+
+```promql
+# Net grid power (W), positive = import
+p1_power_watts
+# Energy imported today (kWh)
+p1_energy_import_kwh_total - p1_energy_import_kwh_total offset 1d
+# Gas used per hour (m3)
+increase(p1_external_value{type="gas_meter"}[1h])
+# Alert: no data for 2 minutes
+time() - p1logger_last_message_timestamp_seconds > 120
+```
+
+## Building
+
+```sh
+make            # lint, test, build for this machine
+make cross      # all 16 release targets into dist-cross/ (plain go build)
+make snapshot   # the full release locally with goreleaser, nothing published
+```
+
+Releases: push a `v*` tag. The release workflow builds all targets with
+goreleaser, publishes archives with checksums and SPDX SBOMs, pushes a
+multi-arch image to `ghcr.io/egbertp/p1logger`, and adds SLSA build
+provenance, which you can check with
+`gh attestation verify <archive> -R egbertp/p1logger`.
+
+The container image needs `--network host` to reach both the meter and
+VictoriaMetrics on `127.0.0.1`.
+
+## Notes
+
+- The HomeWizard CA is an X.509 v1 certificate and the device identity is in
+  the certificate common name (`appliance/<type>/<serial>`), not in a SAN.
+  Go's default host name check ignores common names, so `p1logger` verifies
+  the chain against the CA and checks the serial itself.
+- Only one websocket client per token is needed; the meter pushes every
+  telegram, so there is no polling.
