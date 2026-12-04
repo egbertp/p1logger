@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -76,8 +77,11 @@ func TestConfigFileTokenPermissions(t *testing.T) {
 	if err := os.Chmod(p, 0o644); err != nil { // umask-proof
 		t.Fatal(err)
 	}
-	if _, err := loadConfigFile(p); err == nil || !strings.Contains(err.Error(), "readable by others") {
-		t.Fatalf("expected permission error, got %v", err)
+	// Windows has no Unix permission bits, so loadConfigFile skips this check there.
+	if runtime.GOOS != "windows" {
+		if _, err := loadConfigFile(p); err == nil || !strings.Contains(err.Error(), "readable by others") {
+			t.Fatalf("expected permission error, got %v", err)
+		}
 	}
 	if err := os.Chmod(p, 0o640); err != nil {
 		t.Fatal(err)
